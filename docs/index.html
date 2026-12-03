@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Smart Agenda — by: ET Tutoriais</title>
+  <style>
+  :root {
+    --bg: #070A0F;
+    --card: rgba(255, 255, 255, 0.06);
+    --border: rgba(255, 255, 255, 0.14);
+    --text: #F1F5F9;
+    --muted: #94A3B8;
+    --moss: #79993B;
+    --moss-glow: rgba(121, 153, 59, 0.25);
+    --moss-text: #D2EC9C;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+    color: var(--text);
+    background: radial-gradient(circle at 18% 8%, #161E2B 0%, #070A0F 55%, #040609 100%);
+    line-height: 1.65;
+    padding: 32px 16px 56px;
+  }
+  .container {
+    max-width: 780px;
+    margin: 0 auto;
+  }
+  .glass {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 24px;
+    padding: 28px;
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    box-shadow: 0 22px 50px rgba(0, 0, 0, 0.55), inset 0 1px 1px rgba(255, 255, 255, 0.2);
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 24px;
+    padding-bottom: 18px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  }
+  .logo {
+    width: 48px;
+    height: 48px;
+    border-radius: 14px;
+    background: linear-gradient(155deg, #5D742E 0%, #4A5D23 65%, #3B4B1B 100%);
+    border: 1px solid rgba(255, 255, 255, 0.4);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    box-shadow: 0 8px 20px rgba(74, 93, 35, 0.4);
+  }
+  h1 { margin: 0; font-size: 24px; letter-spacing: -0.02em; }
+  .subtitle { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+  h2 { font-size: 17px; margin: 24px 0 8px; color: var(--moss-text); }
+  p, li { font-size: 14.5px; color: #DCE4EF; }
+  ul { padding-left: 20px; }
+  li { margin-bottom: 6px; }
+  a { color: var(--moss-text); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 22px;
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 16px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--text);
+    font-size: 13.5px;
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .btn.primary {
+    background: linear-gradient(155deg, #5D742E 0%, #4A5D23 100%);
+    border-color: rgba(255, 255, 255, 0.35);
+    color: #FFFFFF;
+  }
+  .badge {
+    display: inline-block;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    background: var(--moss-glow);
+    border: 1px solid rgba(164, 204, 88, 0.45);
+    color: var(--moss-text);
+    margin-bottom: 10px;
+  }
+  footer {
+    margin-top: 28px;
+    padding-top: 16px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 12.5px;
+    color: var(--muted);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px;
+  }
+</style>
+</head>
+<body>
+  <div class="container">
+    <main class="glass">
+      <header>
+        <div class="logo"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="4"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></div>
+        <div>
+          <h1>Smart Agenda</h1>
+          <p class="subtitle">Organização de turnos, mídias e controle financeiro · by: ET Tutoriais</p>
+        </div>
+      </header>
+
+      <span class="badge">Aplicativo Android</span>
+      <p>
+        O <strong>Smart Agenda</strong> é um aplicativo desenvolvido por <strong>ET Tutoriais</strong> para
+        gerenciar turnos diários, compromissos, galerias de fotos originais, notas de áudio, localizações,
+        despertadores a nível de sistema e controle financeiro mensal com interface em estilo <em>Liquid Glass</em>.
+      </p>
+
+      <h2>Principais recursos</h2>
+      <ul>
+        <li>Calendário mensal visual com capas desfocadas e divisão por turnos (Madrugada, Manhã, Tarde, Noite e turnos personalizados).</li>
+        <li>Anexo de até 10 fotos em resolução original e até 10 notas de áudio por turno, com download direto para o aparelho.</li>
+        <li>Controle financeiro offline com ganhos, custos, lucro líquido, metas mensais, gráficos interativos e relatório em PDF.</li>
+        <li>Localização do evento com pin no mapa e abertura rápida no Google Maps.</li>
+        <li>Backup local completo e backup opcional em nuvem salvo diretamente na pasta privada do Google Drive do próprio usuário.</li>
+      </ul>
+
+      <div class="nav">
+        <a class="btn primary" href="https://www.youtube.com/@ettutoriais" target="_blank" rel="noopener noreferrer">Canal ET Tutoriais</a>
+        <a class="btn" href="./privacidade.html">Política de Privacidade</a>
+        <a class="btn" href="./termos.html">Termos de Serviço</a>
+      </div>
+
+      <footer>
+        <span>Desenvolvido por ET Tutoriais</span>
+        <span>Contato: <a href="mailto:falecomevertonteixeira@gmail.com">falecomevertonteixeira@gmail.com</a></span>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

@@ -1,0 +1,22 @@
+{
+  "name": "Smart Agenda — by: ET Tutoriais",
+  "short_name": "Smart Agenda",
+  "description": "Smart Agenda: turnos, eventos, mídias originais e controle financeiro offline + backup Google Drive.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#070A0F",
+  "theme_color": "#4A5D23",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

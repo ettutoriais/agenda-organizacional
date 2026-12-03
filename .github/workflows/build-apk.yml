@@ -1,0 +1,76 @@
+name: Gerar APK Android (Smart Agenda)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Baixar código do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Configurar Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Manter assinatura Release consistente para atualizações sem perder dados
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/agenda-org-release.keystore
+          key: agenda-org-release-keystore-v1
+
+      - name: Garantir keystore de assinatura Release
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/agenda-org-release.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore ~/.android/agenda-org-release.keystore \
+              -alias agendaorg \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass AgendaOrgET2026 \
+              -keypass AgendaOrgET2026 \
+              -dname "CN=ET Tutoriais, OU=Smart Agenda, O=ET Tutoriais, L=Coroata, ST=MA, C=BR"
+          fi
+
+      - name: Instalar dependências e compilar interface Web
+        run: |
+          npm install --legacy-peer-deps
+          npm run build
+
+      - name: Configurar Capacitor 7 + Módulo Nativo (Alarme Foreground/Overlay, Mídia, Storage GB, Backup 02h)
+        run: |
+          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 --legacy-peer-deps
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+          node scripts/setup-android-native.mjs
+          npx cap sync android
+
+      - name: Compilar APK Release Assinado
+        working-directory: android
+        env:
+          KEYSTORE_PATH: /home/runner/.android/agenda-org-release.keystore
+          KEYSTORE_PASS: AgendaOrgET2026
+          KEY_ALIAS: agendaorg
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease
+
+      - name: Disponibilizar APK pronto para download
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartAgenda-APK
+          path: android/app/build/outputs/apk/release/app-release.apk
