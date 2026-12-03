@@ -13,6 +13,14 @@ export type DeviceStorageInfo = {
   totalBytes: number;
 };
 
+export type LocalBackupSaveResult = {
+  saved: boolean;
+  fileName: string;
+  folder: string;
+  sizeBytes: number;
+  error?: string;
+};
+
 interface SystemAlarmBridge {
   scheduleAlarm: (opts: { id: string; title: string; subtitle: string; triggerAt: number }) => Promise<{ scheduled?: boolean }>;
   cancelAlarm: (opts: { id: string }) => Promise<{ canceled?: boolean }>;
@@ -28,6 +36,12 @@ interface SystemAlarmBridge {
     mimeType: string;
     kind: 'image' | 'audio';
   }) => Promise<{ saved?: boolean; path?: string }>;
+  saveBackupFileToDownloads?: (opts: {
+    content: string;
+    fileName: string;
+  }) => Promise<{ saved?: boolean; fileName?: string; folder?: string; sizeBytes?: number }>;
+  openExternalUrl?: (opts: { url: string }) => Promise<{ opened?: boolean }>;
+  consumePendingOAuth?: () => Promise<{ fragment?: string }>;
   scheduleDailyBackup?: () => Promise<{ scheduled?: boolean }>;
   cancelDailyBackup?: () => Promise<{ canceled?: boolean }>;
   consumePendingAutoBackup?: () => Promise<{ pending?: boolean; triggeredAt?: number }>;
@@ -35,6 +49,7 @@ interface SystemAlarmBridge {
 
 interface CapacitorWindow extends Window {
   __handleAndroidBack?: () => 'handled' | 'exit';
+  __onSmartAgendaOAuth?: (fragment: string) => void;
   Capacitor?: {
     isNativePlatform?: () => boolean;
     Plugins?: {
@@ -58,6 +73,36 @@ export function isNativeAndroidApp(): boolean {
 export function setGlobalAndroidBackHandler(handler: () => boolean): void {
   if (typeof window === 'undefined') return;
   (window as CapacitorWindow).__handleAndroidBack = () => (handler() ? 'handled' : 'exit');
+}
+
+export function setNativeOAuthListener(handler: ((fragment: string) => void) | undefined): void {
+  if (typeof window === 'undefined') return;
+  (window as CapacitorWindow).__onSmartAgendaOAuth = handler;
+}
+
+export async function openExternalBrowserUrl(url: string): Promise<boolean> {
+  const plugin = getAlarmPlugin();
+  if (plugin?.openExternalUrl) {
+    try {
+      const res = await plugin.openExternalUrl({ url });
+      return Boolean(res?.opened);
+    } catch {
+      return false;
+    }
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+  return true;
+}
+
+export async function consumePendingNativeOAuth(): Promise<string> {
+  const plugin = getAlarmPlugin();
+  if (!plugin?.consumePendingOAuth) return '';
+  try {
+    const res = await plugin.consumePendingOAuth();
+    return res?.fragment || '';
+  } catch {
+    return '';
+  }
 }
 
 export async function getAlarmPermissionsStatus(): Promise<AlarmPermissionsStatus> {
@@ -140,10 +185,6 @@ export function extForAudioMime(mime: string): string {
   return 'webm';
 }
 
-/**
- * Baixa foto ou áudio na memória interna do celular no formato original (MediaStore nativo no APK,
- * ou download direto no navegador durante testes locais).
- */
 export async function downloadMediaToDevice(
   blob: Blob,
   baseName: string,
@@ -151,7 +192,9 @@ export async function downloadMediaToDevice(
 ): Promise<{ saved: boolean; fileName: string }> {
   const mime = blob.type || (kind === 'image' ? 'image/jpeg' : 'audio/mp4');
   const ext = kind === 'image' ? extForImageMime(mime) : extForAudioMime(mime);
-  const safeBase = baseName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40) || (kind === 'image' ? 'SmartAgenda_Foto' : 'SmartAgenda_Audio');
+  const safeBase =
+    baseName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40) ||
+    (kind === 'image' ? 'SmartAgenda_Foto' : 'SmartAgenda_Audio');
   const fileName = `${safeBase}.${ext}`;
 
   const plugin = getAlarmPlugin();
@@ -174,6 +217,82 @@ export async function downloadMediaToDevice(
   document.body.removeChild(a);
   window.setTimeout(() => URL.revokeObjectURL(url), 4000);
   return { saved: true, fileName };
+}
+
+/**
+ * Grava backup JSON REALMENTE no armazenamento interno do Android (Downloads/Smart Agenda)
+ * via MediaStore nativo, ou baixa via navegador no PC. NUNCA finge que salvou se falhar.
+ */
+export async function saveBackupFileToDevice(
+  jsonString: string,
+  fileName: string
+): Promise<LocalBackupSaveResult> {
+  const byteSize = new Blob([jsonString]).size;
+  const plugin = getAlarmPlugin();
+
+  if (isNativeAndroidApp()) {
+    if (!plugin?.saveBackupFileToDownloads) {
+      return {
+        saved: false,
+        fileName,
+        folder: '',
+        sizeBytes: byteSize,
+        error: 'Módulo nativo de gravação não encontrado nesta compilação do APK.',
+      };
+    }
+    try {
+      const res = await plugin.saveBackupFileToDownloads({ content: jsonString, fileName });
+      if (res?.saved) {
+        return {
+          saved: true,
+          fileName: res.fileName || fileName,
+          folder: res.folder || 'Memória Interna > Downloads > Smart Agenda',
+          sizeBytes: Number(res.sizeBytes || byteSize),
+        };
+      }
+      return {
+        saved: false,
+        fileName,
+        folder: '',
+        sizeBytes: byteSize,
+        error: 'O Android não confirmou a gravação do arquivo na pasta Downloads.',
+      };
+    } catch (err) {
+      return {
+        saved: false,
+        fileName,
+        folder: '',
+        sizeBytes: byteSize,
+        error: err instanceof Error ? err.message : 'Falha ao gravar arquivo na memória interna.',
+      };
+    }
+  }
+
+  try {
+    const blob = new Blob([jsonString], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = fileName;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    return {
+      saved: true,
+      fileName,
+      folder: 'Pasta Downloads do navegador',
+      sizeBytes: byteSize,
+    };
+  } catch (err) {
+    return {
+      saved: false,
+      fileName,
+      folder: '',
+      sizeBytes: byteSize,
+      error: err instanceof Error ? err.message : 'Falha ao iniciar o download no navegador.',
+    };
+  }
 }
 
 export async function syncNativeDailyBackup(enabled: boolean): Promise<void> {

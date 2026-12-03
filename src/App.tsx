@@ -68,11 +68,14 @@ import {
 } from './storage';
 import {
   consumePendingAutoBackup,
+  saveBackupFileToDevice,
   syncAllAlarms,
   syncDayAlarms,
   syncNativeDailyBackup,
 } from './nativeAlarm';
 import {
+  cancelActiveGoogleSignIn,
+  checkPendingNativeOAuthSession,
   clearSavedDriveSession,
   downloadLatestDriveBackup,
   ensureDriveSession,
@@ -90,6 +93,9 @@ import { UpcomingEventData, UpcomingPreviewModal } from './components/UpcomingPr
 import {
   AlarmPermissionsPopup,
   AppSettingsPopup,
+  BackupResultInfo,
+  BackupResultPopup,
+  CloudActionState,
   CloudBackupPopup,
   GlobalSearchPopup,
   MonthNotesPopup,
@@ -191,7 +197,8 @@ function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [cloudBackupOpen, setCloudBackupOpen] = useState(false);
   const [alarmPermOpen, setAlarmPermOpen] = useState(false);
-  const [cloudBusy, setCloudBusy] = useState(false);
+  const [cloudAction, setCloudAction] = useState<CloudActionState>('idle');
+  const [backupResult, setBackupResult] = useState<BackupResultInfo | null>(null);
 
   const [tagFilterOpen, setTagFilterOpen] = useState(false);
   const [activeTagFilter, setActiveTagFilter] = useState<string | null>(null);
@@ -228,6 +235,15 @@ function App() {
   useEffect(() => {
     void syncAllAlarms(entries, shifts);
     void syncNativeDailyBackup(prefs.autoCloudBackup);
+    void checkPendingNativeOAuthSession()
+      .then((session) => {
+        if (session) {
+          updatePrefs({ googleAccountEmail: session.email });
+          setCloudAction('idle');
+          showToast(`Conectado: ${session.email}`);
+        }
+      })
+      .catch(() => undefined);
   }, []);
 
   // Verifica se o agendamento automático das 02:00 disparou e executa upload se conectado
@@ -704,6 +720,16 @@ function App() {
   }
 
   /* ==================== BACKUP EM NUVEM (GOOGLE DRIVE) + BACKUP LOCAL ==================== */
+  function summarizeBackupContents(targetEntries: Entries, mediaObj?: { images?: Record<string, string>; audios?: Record<string, string> }) {
+    const eventCount = Object.values(targetEntries).reduce((s, list) => s + list.length, 0);
+    const imgCount = mediaObj?.images ? Object.keys(mediaObj.images).length : 0;
+    const audCount = mediaObj?.audios ? Object.keys(mediaObj.audios).length : 0;
+    const parts = [`${eventCount} ${eventCount === 1 ? 'evento' : 'eventos'}`];
+    if (imgCount > 0) parts.push(`${imgCount} ${imgCount === 1 ? 'foto' : 'fotos'}`);
+    if (audCount > 0) parts.push(`${audCount} ${audCount === 1 ? 'áudio' : 'áudios'}`);
+    return parts.join(' · ');
+  }
+
   async function buildCompleteBackupPayload(nextSeq: number) {
     const media = await exportFullMediaPayload();
     const now = new Date();
@@ -719,10 +745,17 @@ function App() {
       media,
       exportedAt: now.toISOString(),
     };
-    return { fileName, jsonString: JSON.stringify(payload), nowIso: now.toISOString() };
+    const jsonString = JSON.stringify(payload);
+    return {
+      fileName,
+      jsonString,
+      nowIso: now.toISOString(),
+      sizeBytes: new Blob([jsonString]).size,
+      summary: summarizeBackupContents(entries, media),
+    };
   }
 
-  async function applyRestoredBackupText(rawText: string, sourceLabel: string) {
+  async function applyRestoredBackupText(rawText: string) {
     const data = JSON.parse(rawText) as {
       sequence?: number;
       shifts?: Shift[];
@@ -731,7 +764,7 @@ function App() {
       media?: { images?: Record<string, string>; audios?: Record<string, string> };
     };
     if (!data.shifts || !data.entries) {
-      throw new Error('Arquivo de backup inválido.');
+      throw new Error('O arquivo selecionado não é um backup válido do Smart Agenda.');
     }
     if (data.media) await importFullMediaPayload(data.media);
     const cleanedEntries = sanitizeEntries(data.entries);
@@ -742,24 +775,44 @@ function App() {
     if (data.prefs) {
       updatePrefs({
         ...data.prefs,
-        backupSequence: Math.max(prefs.backupSequence, Number(data.sequence || data.prefs.backupSequence || 0)),
+        googleClientId: prefs.googleClientId,
+        backupSequence: Math.max(
+          prefs.backupSequence,
+          Number(data.sequence || data.prefs.backupSequence || 0)
+        ),
       });
     }
     void syncAllAlarms(cleanedEntries, cleanedShifts);
-    showToast(sourceLabel);
+    return {
+      summary: summarizeBackupContents(cleanedEntries, data.media),
+    };
   }
 
   async function handleGoogleSignIn() {
-    setCloudBusy(true);
+    setCloudAction('signing-in');
     try {
       const session = await signInGoogleDrive(prefs.googleClientId, false);
       updatePrefs({ googleAccountEmail: session.email });
       showToast(`Conectado: ${session.email}`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Erro ao fazer login com Google');
+      const msg = err instanceof Error ? err.message : 'Erro ao conectar com o Google.';
+      if (!msg.toLowerCase().includes('cancelado')) {
+        setBackupResult({
+          success: false,
+          title: 'Login Google não concluído',
+          errorDetail: msg,
+        });
+      } else {
+        showToast(msg);
+      }
     } finally {
-      setCloudBusy(false);
+      setCloudAction('idle');
     }
+  }
+
+  function handleCancelGoogleSignIn() {
+    cancelActiveGoogleSignIn();
+    setCloudAction('idle');
   }
 
   function handleGoogleSignOut() {
@@ -770,11 +823,16 @@ function App() {
   }
 
   async function runCloudBackup(silent = false) {
-    if (!silent) setCloudBusy(true);
+    if (!silent) setCloudAction('uploading');
     try {
+      const hasSession = Boolean(getSavedDriveSession());
+      if (!hasSession && !silent) setCloudAction('signing-in');
       const session = await ensureDriveSession(prefs.googleClientId);
+      if (!silent) setCloudAction('uploading');
+
       const nextSeq = prefs.backupSequence + 1;
-      const { fileName, jsonString, nowIso } = await buildCompleteBackupPayload(nextSeq);
+      const { fileName, jsonString, nowIso, sizeBytes, summary } =
+        await buildCompleteBackupPayload(nextSeq);
       await uploadFullDriveBackup(session.accessToken, fileName, jsonString);
       updatePrefs({
         googleAccountEmail: session.email,
@@ -782,27 +840,58 @@ function App() {
         lastCloudBackupAt: nowIso,
         lastCloudBackupName: fileName,
       });
-      if (!silent) showToast(`Backup salvo na nuvem: #${String(nextSeq).padStart(5, '0')}`);
+      if (!silent) {
+        setBackupResult({
+          success: true,
+          title: 'Backup salvo no Google Drive!',
+          fileName,
+          locationLabel: `Google Drive (${session.email}) > Pasta privada do Smart Agenda`,
+          sizeBytes,
+          summaryText: summary,
+        });
+      }
     } catch (err) {
-      if (!silent) showToast(err instanceof Error ? err.message : 'Erro ao enviar backup para o Google Drive');
+      if (!silent) {
+        setBackupResult({
+          success: false,
+          title: 'Falha no backup em nuvem',
+          errorDetail:
+            err instanceof Error ? err.message : 'Erro ao enviar backup para o Google Drive.',
+        });
+      }
     } finally {
-      if (!silent) setCloudBusy(false);
+      if (!silent) setCloudAction('idle');
     }
   }
 
   async function handleRestoreLatestCloud() {
-    setCloudBusy(true);
+    setCloudAction('restoring');
     try {
-      // Se ainda não estiver logado no Google, solicita o login automaticamente antes de restaurar!
+      const hasSession = Boolean(getSavedDriveSession());
+      if (!hasSession) setCloudAction('signing-in');
       const session = await ensureDriveSession(prefs.googleClientId);
+      setCloudAction('restoring');
       updatePrefs({ googleAccountEmail: session.email });
       const { file, rawText } = await downloadLatestDriveBackup(session.accessToken);
-      await applyRestoredBackupText(rawText, `Restaurado: ${file.name}`);
+      const { summary } = await applyRestoredBackupText(rawText);
       setCloudBackupOpen(false);
+      setBackupResult({
+        success: true,
+        title: 'Backup da nuvem restaurado!',
+        fileName: file.name,
+        locationLabel: `Google Drive (${session.email})`,
+        sizeBytes: new Blob([rawText]).size,
+        summaryText: summary,
+      });
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Erro ao restaurar backup da nuvem');
+      setBackupResult({
+        success: false,
+        title: 'Não foi possível restaurar da nuvem',
+        errorDetail:
+          err instanceof Error ? err.message : 'Erro ao buscar backup no Google Drive.',
+      });
     } finally {
-      setCloudBusy(false);
+      setCloudAction('idle');
     }
   }
 
@@ -812,46 +901,77 @@ function App() {
     showToast(enabled ? 'Backup automático às 02:00 ativado' : 'Backup automático desativado');
   }
 
-  function downloadJsonFile(jsonString: string, filename: string) {
-    const blob = new Blob([jsonString], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = filename;
-    anchor.click();
-    URL.revokeObjectURL(url);
-  }
-
-  function exportLightBackupLocal() {
-    const nextSeq = prefs.backupSequence + 1;
-    const fileName = formatBackupFileName(nextSeq).replace('.json', '_leve.json');
-    const jsonString = JSON.stringify(
-      {
-        app: `${APP_NAME} — by: ET Tutoriais`,
-        sequence: nextSeq,
-        shifts,
-        entries,
-        prefs: { ...prefs, backupSequence: nextSeq },
-        exportedAt: new Date().toISOString(),
-      },
-      null,
-      2
-    );
-    downloadJsonFile(jsonString, fileName);
-    updatePrefs({ backupSequence: nextSeq });
-    showToast(`Backup local salvo: ${fileName}`);
+  async function exportLightBackupLocal() {
+    setCloudAction('local-export');
+    try {
+      const nextSeq = prefs.backupSequence + 1;
+      const fileName = formatBackupFileName(nextSeq).replace('.json', '_leve.json');
+      const jsonString = JSON.stringify(
+        {
+          app: `${APP_NAME} — by: ET Tutoriais`,
+          sequence: nextSeq,
+          shifts,
+          entries,
+          prefs: { ...prefs, backupSequence: nextSeq },
+          exportedAt: new Date().toISOString(),
+        },
+        null,
+        2
+      );
+      const res = await saveBackupFileToDevice(jsonString, fileName);
+      if (res.saved) {
+        updatePrefs({ backupSequence: nextSeq });
+        setBackupResult({
+          success: true,
+          title: 'Backup local salvo com sucesso!',
+          fileName: res.fileName,
+          locationLabel: res.folder,
+          sizeBytes: res.sizeBytes,
+          summaryText: `${summarizeBackupContents(entries)} (JSON leve sem mídias)`,
+        });
+      } else {
+        setBackupResult({
+          success: false,
+          title: 'Falha ao salvar backup local',
+          errorDetail: res.error,
+        });
+      }
+    } finally {
+      setCloudAction('idle');
+    }
   }
 
   async function exportFullBackupLocal() {
-    setCloudBusy(true);
+    setCloudAction('local-export');
     try {
       const nextSeq = prefs.backupSequence + 1;
-      const { fileName, jsonString } = await buildCompleteBackupPayload(nextSeq);
-      downloadJsonFile(jsonString, fileName);
-      updatePrefs({ backupSequence: nextSeq });
-      showToast(`Backup completo salvo: ${fileName}`);
+      const { fileName, jsonString, summary } = await buildCompleteBackupPayload(nextSeq);
+      const res = await saveBackupFileToDevice(jsonString, fileName);
+      if (res.saved) {
+        updatePrefs({ backupSequence: nextSeq });
+        setBackupResult({
+          success: true,
+          title: 'Backup completo salvo!',
+          fileName: res.fileName,
+          locationLabel: res.folder,
+          sizeBytes: res.sizeBytes,
+          summaryText: summary,
+        });
+      } else {
+        setBackupResult({
+          success: false,
+          title: 'Falha ao salvar backup completo',
+          errorDetail: res.error,
+        });
+      }
+    } catch (err) {
+      setBackupResult({
+        success: false,
+        title: 'Falha ao gerar backup completo',
+        errorDetail: err instanceof Error ? err.message : 'Erro desconhecido ao gerar o arquivo.',
+      });
     } finally {
-      setCloudBusy(false);
+      setCloudAction('idle');
     }
   }
 
@@ -859,14 +979,41 @@ function App() {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
+    setCloudAction('restoring');
     const reader = new FileReader();
     reader.onload = async () => {
       try {
-        await applyRestoredBackupText(String(reader.result), 'Backup local restaurado com sucesso!');
+        const raw = String(reader.result);
+        const { summary } = await applyRestoredBackupText(raw);
         setCloudBackupOpen(false);
-      } catch {
-        showToast('Não foi possível importar este arquivo');
+        setBackupResult({
+          success: true,
+          title: 'Backup local restaurado!',
+          fileName: file.name,
+          locationLabel: 'Arquivo local selecionado do aparelho',
+          sizeBytes: file.size,
+          summaryText: summary,
+        });
+      } catch (err) {
+        setBackupResult({
+          success: false,
+          title: 'Falha ao restaurar backup local',
+          errorDetail:
+            err instanceof Error
+              ? err.message
+              : 'Arquivo corrompido ou incompatível com o Smart Agenda.',
+        });
+      } finally {
+        setCloudAction('idle');
       }
+    };
+    reader.onerror = () => {
+      setCloudAction('idle');
+      setBackupResult({
+        success: false,
+        title: 'Erro ao ler o arquivo selecionado',
+        errorDetail: 'Não foi possível abrir o arquivo escolhido na memória do celular.',
+      });
     };
     reader.readAsText(file);
   }
@@ -1557,8 +1704,9 @@ function App() {
         <CloudBackupPopup
           open={cloudBackupOpen}
           prefs={prefs}
-          busy={cloudBusy}
+          action={cloudAction}
           onGoogleSignIn={handleGoogleSignIn}
+          onCancelSignIn={handleCancelGoogleSignIn}
           onGoogleSignOut={handleGoogleSignOut}
           onBackupNowCloud={() => runCloudBackup(false)}
           onRestoreLatestCloud={handleRestoreLatestCloud}
@@ -1568,6 +1716,8 @@ function App() {
           onImportLocal={importBackupLocal}
           onClose={() => setCloudBackupOpen(false)}
         />
+
+        <BackupResultPopup info={backupResult} onClose={() => setBackupResult(null)} />
 
         <AlarmPermissionsPopup open={alarmPermOpen} onClose={() => setAlarmPermOpen(false)} />
 

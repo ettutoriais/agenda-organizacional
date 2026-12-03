@@ -157,6 +157,21 @@ if (!manifest.includes('android:name=".AlarmForegroundService"')) {
   manifest = manifest.replace('</application>', `${nativeComponentsXml}\n    </application>`);
 }
 
+const oauthIntentFilter = `
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="smartagenda" android:host="oauth-callback" />
+            </intent-filter>`;
+
+if (!manifest.includes('android:scheme="smartagenda"')) {
+  manifest = manifest.replace(
+    '</intent-filter>',
+    `</intent-filter>${oauthIntentFilter}`
+  );
+}
+
 if (manifest.includes('android:allowBackup="true"')) {
   manifest = manifest.replace('android:allowBackup="true"', 'android:allowBackup="false"');
 } else if (!manifest.includes('android:allowBackup=')) {
@@ -970,16 +985,107 @@ public class SystemAlarmPlugin extends Plugin {
         }
         call.resolve(new JSObject().put("pending", pendingAt > 0L).put("triggeredAt", pendingAt));
     }
+
+    public static volatile String pendingOAuthFragment = null;
+
+    @PluginMethod
+    public void openExternalUrl(PluginCall call) {
+        String url = call.getString("url", "");
+        if (url == null || url.isEmpty()) {
+            call.reject("URL vazia");
+            return;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve(new JSObject().put("opened", true));
+        } catch (Exception e) {
+            call.reject("Não foi possível abrir o navegador: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void consumePendingOAuth(PluginCall call) {
+        String frag = pendingOAuthFragment;
+        pendingOAuthFragment = null;
+        JSObject ret = new JSObject();
+        ret.put("fragment", frag != null ? frag : "");
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void saveBackupFileToDownloads(PluginCall call) {
+        String content = call.getString("content");
+        String fileName = call.getString("fileName", "SmartAgenda_backup.json");
+        if (content == null || content.isEmpty()) {
+            call.reject("Conteúdo do backup está vazio.");
+            return;
+        }
+
+        try {
+            byte[] bytes = content.getBytes("UTF-8");
+            Context ctx = getContext();
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+                values.put(MediaStore.MediaColumns.MIME_TYPE, "application/json");
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Smart Agenda");
+                ContentResolver resolver = ctx.getContentResolver();
+                Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) {
+                    call.reject("Android bloqueou a criação do arquivo na pasta Downloads.");
+                    return;
+                }
+                try (OutputStream os = resolver.openOutputStream(uri)) {
+                    if (os == null) {
+                        call.reject("Não foi possível abrir o arquivo para gravação.");
+                        return;
+                    }
+                    os.write(bytes);
+                    os.flush();
+                }
+                JSObject ret = new JSObject();
+                ret.put("saved", true);
+                ret.put("fileName", fileName);
+                ret.put("folder", "Memória Interna > Downloads > Smart Agenda");
+                ret.put("sizeBytes", bytes.length);
+                call.resolve(ret);
+            } else {
+                File dir = new File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "Smart Agenda"
+                );
+                if (!dir.exists()) dir.mkdirs();
+                File target = new File(dir, fileName);
+                try (FileOutputStream fos = new FileOutputStream(target)) {
+                    fos.write(bytes);
+                    fos.flush();
+                }
+                JSObject ret = new JSObject();
+                ret.put("saved", true);
+                ret.put("fileName", fileName);
+                ret.put("folder", "Memória Interna > Downloads > Smart Agenda");
+                ret.put("sizeBytes", bytes.length);
+                call.resolve(ret);
+            }
+        } catch (Exception e) {
+            call.reject("Erro ao gravar backup local: " + e.getMessage());
+        }
+    }
 }
 `;
 fs.writeFileSync(path.join(JAVA_DIR, 'SystemAlarmPlugin.java'), pluginJava, 'utf8');
 
-// 11. MainActivity.java (SystemAlarmPlugin + Back Button + Microfone/Câmera/GPS + Insets)
+// 11. MainActivity.java (SystemAlarmPlugin + Deep Link OAuth + Back Button + Microfone/Câmera/GPS + Insets)
 const mainActivityJava = `package ${PACKAGE_NAME};
 
 import android.Manifest;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.Window;
@@ -992,6 +1098,7 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.view.WindowCompat;
 import com.getcapacitor.BridgeActivity;
+import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -1007,6 +1114,7 @@ public class MainActivity extends BridgeActivity {
         window.setStatusBarColor(Color.parseColor("#0A0E15"));
         window.setNavigationBarColor(Color.parseColor("#0A0E15"));
         requestRuntimePermissions();
+        handleOAuthIntent(getIntent());
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
@@ -1024,6 +1132,47 @@ public class MainActivity extends BridgeActivity {
                         }
                         runOnUiThread(() -> moveTaskToBack(true));
                     }
+                );
+            }
+        });
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleOAuthIntent(intent);
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        handleOAuthIntent(getIntent());
+    }
+
+    private void handleOAuthIntent(Intent intent) {
+        if (intent == null) return;
+        Uri data = intent.getData();
+        if (data == null) return;
+        if (!"smartagenda".equals(data.getScheme()) || !"oauth-callback".equals(data.getHost())) {
+            return;
+        }
+        String fragment = data.getFragment();
+        if (fragment == null || fragment.isEmpty()) {
+            fragment = data.getQuery();
+        }
+        // Limpa para não processar duas vezes
+        intent.setData(null);
+        if (fragment == null || fragment.isEmpty()) return;
+
+        SystemAlarmPlugin.pendingOAuthFragment = fragment;
+        final String payload = fragment;
+        runOnUiThread(() -> {
+            WebView webView = (bridge != null) ? bridge.getWebView() : null;
+            if (webView != null) {
+                webView.evaluateJavascript(
+                    "(function(){ if(window.__onSmartAgendaOAuth){ window.__onSmartAgendaOAuth(" + JSONObject.quote(payload) + "); } })()",
+                    null
                 );
             }
         });
@@ -1088,4 +1237,4 @@ public class MainActivity extends BridgeActivity {
 `;
 fs.writeFileSync(path.join(JAVA_DIR, 'MainActivity.java'), mainActivityJava, 'utf8');
 
-console.log('Smart Agenda Android nativo (Alarme Foreground/Overlay + MediaStore + StatFs + Backup 02h + Back) configurado!');
+console.log('Smart Agenda Android nativo v4.2 (OAuth Deep Link + Backup Downloads + Alarme Foreground + MediaStore) configurado!');

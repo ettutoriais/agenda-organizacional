@@ -3,7 +3,9 @@ import type { ChangeEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  AlertCircle,
   BellRing,
+  FolderOpen,
   CalendarDays,
   Check,
   ChevronLeft,
@@ -620,11 +622,24 @@ export function AlarmPermissionsPopup({
 }
 
 /* ==================== 6. POP-UP DEDICADO: BACKUP EM NUVEM (GOOGLE DRIVE) + BACKUP LOCAL ==================== */
+export type CloudActionState = 'idle' | 'signing-in' | 'uploading' | 'restoring' | 'local-export';
+
+export type BackupResultInfo = {
+  success: boolean;
+  title: string;
+  fileName?: string;
+  locationLabel?: string;
+  sizeBytes?: number;
+  summaryText?: string;
+  errorDetail?: string;
+};
+
 export function CloudBackupPopup({
   open,
   prefs,
-  busy,
+  action,
   onGoogleSignIn,
+  onCancelSignIn,
   onGoogleSignOut,
   onBackupNowCloud,
   onRestoreLatestCloud,
@@ -636,14 +651,15 @@ export function CloudBackupPopup({
 }: {
   open: boolean;
   prefs: AppPreferences;
-  busy: boolean;
+  action: CloudActionState;
   onGoogleSignIn: () => Promise<void>;
+  onCancelSignIn: () => void;
   onGoogleSignOut: () => void;
   onBackupNowCloud: () => Promise<void>;
   onRestoreLatestCloud: () => Promise<void>;
   onToggleAutoBackup: (enabled: boolean) => void;
   onExportFullLocal: () => Promise<void>;
-  onExportLightLocal: () => void;
+  onExportLightLocal: () => Promise<void>;
   onImportLocal: (event: ChangeEvent<HTMLInputElement>) => void;
   onClose: () => void;
 }) {
@@ -652,6 +668,7 @@ export function CloudBackupPopup({
   if (typeof document === 'undefined') return null;
 
   const isConnected = Boolean(prefs.googleAccountEmail);
+  const isBusy = action !== 'idle';
 
   return createPortal(
     <AnimatePresence>
@@ -682,7 +699,7 @@ export function CloudBackupPopup({
             </header>
 
             <div className="backup-popup-stack">
-              {/* Bloco Google Drive — sem rolagem horizontal nem vertical */}
+              {/* Bloco Google Drive */}
               <div className="settings-section">
                 <div className="cloud-account-row">
                   <div className="cloud-icon-orb">
@@ -691,15 +708,26 @@ export function CloudBackupPopup({
                   <div className="cloud-account-copy">
                     <strong>{isConnected ? prefs.googleAccountEmail : 'Google Drive desconectado'}</strong>
                     <small>
-                      {prefs.lastCloudBackupName
+                      {action === 'signing-in'
+                        ? 'Aguardando confirmação no navegador Google...'
+                        : prefs.lastCloudBackupName
                         ? `Último: ${prefs.lastCloudBackupName}`
                         : 'Eventos, fotos, áudios, notas e financeiro salvos na sua conta Google.'}
                     </small>
                   </div>
-                  {isConnected ? (
+                  {action === 'signing-in' ? (
+                    <button
+                      type="button"
+                      className="danger-glass-btn sm cloud-auth-btn"
+                      onClick={onCancelSignIn}
+                    >
+                      Cancelar
+                    </button>
+                  ) : isConnected ? (
                     <button
                       type="button"
                       className="icon-button sm cloud-auth-btn"
+                      disabled={isBusy}
                       onClick={onGoogleSignOut}
                       title="Desconectar conta Google"
                     >
@@ -709,7 +737,7 @@ export function CloudBackupPopup({
                     <button
                       type="button"
                       className="primary-button sm cloud-auth-btn"
-                      disabled={busy}
+                      disabled={isBusy}
                       onClick={() => void onGoogleSignIn()}
                     >
                       Entrar
@@ -735,51 +763,146 @@ export function CloudBackupPopup({
                   <button
                     type="button"
                     className="primary-button sm"
-                    disabled={busy}
+                    disabled={isBusy}
                     onClick={() => void onBackupNowCloud()}
                   >
-                    <CloudUpload size={14} /> {busy ? 'Enviando...' : 'Backup Agora'}
+                    <CloudUpload size={14} />{' '}
+                    {action === 'uploading' ? 'Enviando...' : 'Backup Agora'}
                   </button>
                   <button
                     type="button"
                     className="secondary-button sm"
-                    disabled={busy}
+                    disabled={isBusy}
                     onClick={() => void onRestoreLatestCloud()}
                   >
-                    <CloudDownload size={14} /> {busy ? 'Restaurando...' : 'Restaurar Último'}
+                    <CloudDownload size={14} />{' '}
+                    {action === 'restoring' ? 'Restaurando...' : 'Restaurar Último'}
                   </button>
                 </div>
               </div>
 
               {/* Bloco Backup Local */}
               <div className="settings-section">
-                <span className="eyebrow">BACKUP LOCAL (NO APARELHO)</span>
+                <span className="eyebrow">BACKUP LOCAL · DOWNLOADS / SMART AGENDA</span>
                 <p className="popup-subtitle backup-local-desc">
-                  Salva um arquivo numerado com data e hora na memória do celular ou restaura um backup local.
+                  Grava o arquivo numerado direto em <b>Downloads / Smart Agenda</b> na memória interna do celular.
                 </p>
                 <div className="backup-btn-grid">
                   <button
                     type="button"
                     className="primary-button sm"
-                    disabled={busy}
+                    disabled={isBusy}
                     onClick={() => void onExportFullLocal()}
                   >
-                    <Database size={14} /> Completo (+Mídias)
+                    <Database size={14} />{' '}
+                    {action === 'local-export' ? 'Salvando...' : 'Completo (+Mídias)'}
                   </button>
                   <button
                     type="button"
                     className="secondary-button sm"
-                    disabled={busy}
-                    onClick={onExportLightLocal}
+                    disabled={isBusy}
+                    onClick={() => void onExportLightLocal()}
                   >
                     <Download size={14} /> JSON Leve
                   </button>
                 </div>
-                <label className="secondary-button sm backup-restore-local-btn">
+                <label className={`secondary-button sm backup-restore-local-btn ${isBusy ? 'disabled' : ''}`}>
                   <Upload size={14} /> Restaurar Backup Local
-                  <input type="file" accept="application/json" onChange={onImportLocal} />
+                  <input
+                    type="file"
+                    accept=".json,application/json,text/plain,*/*"
+                    disabled={isBusy}
+                    onChange={onImportLocal}
+                  />
                 </label>
               </div>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>,
+    document.body
+  );
+}
+
+/* ==================== 6B. POP-UP DE CONFIRMAÇÃO REAL DE BACKUP (LOCAL E GOOGLE DRIVE) ==================== */
+export function BackupResultPopup({
+  info,
+  onClose,
+}: {
+  info: BackupResultInfo | null;
+  onClose: () => void;
+}) {
+  useBackHandler(Boolean(info), onClose);
+
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
+    <AnimatePresence>
+      {info && (
+        <motion.div
+          className="popup-backdrop z-top-max"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.14 }}
+          onClick={onClose}
+        >
+          <motion.div
+            className="glass-popup backup-result-popup glass-panel"
+            initial={{ opacity: 0, scale: 0.92, y: 14 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.94, y: 8 }}
+            transition={{ duration: 0.17, ease: [0.22, 1, 0.36, 1] }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="backup-result-hero">
+              <div className={`backup-result-icon ${info.success ? 'ok' : 'fail'}`}>
+                {info.success ? <Check size={26} strokeWidth={2.6} /> : <AlertCircle size={26} />}
+              </div>
+              <h3>{info.title}</h3>
+              {info.summaryText && <p className="backup-result-summary">{info.summaryText}</p>}
+            </div>
+
+            {info.success ? (
+              <div className="backup-result-details">
+                {info.locationLabel && (
+                  <div className="backup-detail-row">
+                    <span className="bdr-label">
+                      <FolderOpen size={12} /> Onde foi salvo
+                    </span>
+                    <strong>{info.locationLabel}</strong>
+                  </div>
+                )}
+                {info.fileName && (
+                  <div className="backup-detail-row">
+                    <span className="bdr-label">Arquivo</span>
+                    <strong className="bdr-filename">{info.fileName}</strong>
+                  </div>
+                )}
+                {typeof info.sizeBytes === 'number' && info.sizeBytes > 0 && (
+                  <div className="backup-detail-row">
+                    <span className="bdr-label">Tamanho</span>
+                    <strong className="tabular-nums">{formatBytesSmart(info.sizeBytes)}</strong>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="backup-result-error-box">
+                <strong>O arquivo NÃO foi salvo.</strong>
+                <p>{info.errorDetail || 'Verifique a conexão ou permissões do aparelho e tente novamente.'}</p>
+              </div>
+            )}
+
+            <div className="popup-footer-single" style={{ marginTop: 12 }}>
+              <button
+                type="button"
+                className="primary-button"
+                style={{ width: '100%' }}
+                onClick={onClose}
+              >
+                OK, entendido
+              </button>
             </div>
           </motion.div>
         </motion.div>

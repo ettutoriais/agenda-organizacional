@@ -1,8 +1,8 @@
 {
   "name": "smart-agenda-et-tutoriais",
   "private": true,
-  "version": "4.1.0",
-  "androidVersionCode": 6,
+  "version": "4.2.0",
+  "androidVersionCode": 7,
   "type": "module",
   "scripts": {
     "dev": "vite",

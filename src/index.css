@@ -2833,3 +2833,117 @@ button:active:not(:disabled) { transform: scale(0.97); }
   .month-title-btn span { font-size: 15.5px; }
   .month-title-btn strong { font-size: 12px; }
 }
+
+
+/* ==========================================================================
+   SMART AGENDA v4.2.0 — POP-UP DE CONFIRMAÇÃO DE BACKUP (LOCAL E NUVEM)
+   ========================================================================== */
+.backup-result-popup {
+  width: min(calc(100vw - 24px), 420px);
+  padding: 18px 16px 16px;
+}
+
+.backup-result-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+}
+
+.backup-result-icon {
+  width: 54px;
+  height: 54px;
+  border-radius: 18px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 4px;
+}
+
+.backup-result-icon.ok {
+  background: rgba(34, 197, 94, 0.2);
+  border: 1.5px solid rgba(34, 197, 94, 0.55);
+  color: #22C55E;
+}
+
+.backup-result-icon.fail {
+  background: rgba(239, 68, 68, 0.2);
+  border: 1.5px solid rgba(239, 68, 68, 0.55);
+  color: #F87171;
+}
+
+.backup-result-hero h3 {
+  font-size: 16.5px;
+  font-weight: 800;
+  color: var(--text-main);
+}
+
+.backup-result-summary {
+  font-size: 11.5px;
+  color: var(--text-soft);
+}
+
+.backup-result-details {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+}
+
+.backup-detail-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bdr-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.backup-detail-row strong {
+  font-size: 12px;
+  font-weight: 750;
+  color: var(--text-main);
+  word-break: break-word;
+}
+
+.bdr-filename {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px !important;
+  color: var(--moss-text) !important;
+}
+
+.backup-result-error-box {
+  margin-top: 14px;
+  padding: 12px;
+  border-radius: 15px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.42);
+  color: #FCA5A5;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+:root[data-theme="light"] .backup-result-error-box {
+  color: #B91C1C;
+}
+
+.backup-result-error-box strong {
+  display: block;
+  margin-bottom: 4px;
+}
+
+.backup-restore-local-btn.disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}

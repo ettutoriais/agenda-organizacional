@@ -106,7 +106,8 @@ export type AppPreferences = {
 };
 
 export const APP_NAME = 'Smart Agenda';
-export const APP_VERSION = '4.1.0';
+export const APP_VERSION = '4.2.0';
+export const OAUTH_REDIRECT_URI = 'https://ettutoriais.github.io/agenda-organizacional/oauth-callback.html';
 export const DEFAULT_GOOGLE_CLIENT_ID = '941670138782-15jcgeomcle90oju3k7v634e2ooprjg7.apps.googleusercontent.com';
 export const YOUTUBE_URL = 'https://www.youtube.com/@ettutoriais';
 export const MAX_PHOTOS_PER_SHIFT = 10;

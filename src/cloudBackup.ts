@@ -1,8 +1,10 @@
-/**
- * Integração direta com Google Drive (SEM Google Agenda) usando Google Identity Services (OAuth 2.0)
- * Salva backups completos numerados (SmartAgenda_backup_00001_YYYY-MM-DD_HH-mm.json)
- * na pasta privada appDataFolder do Google Drive da conta conectada.
- */
+import { OAUTH_REDIRECT_URI } from './types';
+import {
+  consumePendingNativeOAuth,
+  isNativeAndroidApp,
+  openExternalBrowserUrl,
+  setNativeOAuthListener,
+} from './nativeAlarm';
 
 export type GoogleDriveSession = {
   accessToken: string;
@@ -19,7 +21,8 @@ export type DriveBackupFile = {
 };
 
 const SESSION_KEY = 'smart-agenda-gdrive-session';
-const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email';
+const DRIVE_SCOPE =
+  'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email';
 
 interface GisTokenResponse {
   access_token?: string;
@@ -36,11 +39,21 @@ interface GisWindow extends Window {
           scope: string;
           prompt?: string;
           callback: (resp: GisTokenResponse) => void;
-          error_callback?: (err: { message?: string }) => void;
+          error_callback?: (err: { type?: string; message?: string }) => void;
         }) => { requestAccessToken: (opts?: { prompt?: string }) => void };
       };
     };
   };
+}
+
+let activeCancelFn: (() => void) | null = null;
+
+export function cancelActiveGoogleSignIn(): void {
+  if (activeCancelFn) {
+    const fn = activeCancelFn;
+    activeCancelFn = null;
+    fn();
+  }
 }
 
 export function getSavedDriveSession(): GoogleDriveSession | null {
@@ -89,25 +102,169 @@ async function fetchGoogleUserEmail(accessToken: string): Promise<string> {
   }
 }
 
-export async function signInGoogleDrive(clientId: string, silent = false): Promise<GoogleDriveSession> {
-  const trimmedId = clientId.trim();
-  if (!trimmedId) {
-    throw new Error('Configure o Client ID gratuito do Google Cloud no menu Backup & Nuvem para conectar ao Google Drive.');
+export async function processOAuthFragment(fragment: string): Promise<GoogleDriveSession | null> {
+  const clean = fragment.replace(/^#/, '').replace(/^\?/, '').trim();
+  if (!clean) return null;
+  const params = new URLSearchParams(clean);
+  const error = params.get('error');
+  if (error) {
+    throw new Error(
+      error === 'access_denied'
+        ? 'Permissão negada na tela do Google.'
+        : `Erro no login do Google: ${error}`
+    );
   }
+  const accessToken = params.get('access_token');
+  if (!accessToken) return null;
+  const expiresIn = Number(params.get('expires_in') || 3500);
+  const email = await fetchGoogleUserEmail(accessToken);
+  const session: GoogleDriveSession = {
+    accessToken,
+    email: email || 'Conta Google conectada',
+    expiresAt: Date.now() + expiresIn * 1000,
+  };
+  saveDriveSession(session);
+  return session;
+}
 
+/** Caso o Android tenha recarregado o app durante o login no Chrome, recupera o token pendente */
+export async function checkPendingNativeOAuthSession(): Promise<GoogleDriveSession | null> {
+  if (!isNativeAndroidApp()) return null;
+  const frag = await consumePendingNativeOAuth();
+  if (!frag) return null;
+  return processOAuthFragment(frag);
+}
+
+/**
+ * Fluxo nativo para APK Android:
+ * Abre o Chrome real do celular -> redireciona para docs/oauth-callback.html no GitHub Pages ->
+ * devolve automaticamente para smartagenda://oauth-callback dentro do app (ZERO tela branca).
+ */
+async function signInNativeAndroidOAuth(clientId: string): Promise<GoogleDriveSession> {
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: OAUTH_REDIRECT_URI,
+    response_type: 'token',
+    scope: DRIVE_SCOPE,
+    prompt: 'select_account',
+    include_granted_scopes: 'true',
+  });
+  const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+
+  return new Promise<GoogleDriveSession>((resolve, reject) => {
+    let settled = false;
+    let resumeTimer: number | null = null;
+    let hardTimeout: number | null = null;
+
+    const cleanup = () => {
+      if (resumeTimer) window.clearTimeout(resumeTimer);
+      if (hardTimeout) window.clearTimeout(hardTimeout);
+      setNativeOAuthListener(undefined);
+      document.removeEventListener('visibilitychange', onVisibilityReturn);
+      activeCancelFn = null;
+    };
+
+    const finishOk = (session: GoogleDriveSession) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(session);
+    };
+
+    const finishErr = (msg: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(msg));
+    };
+
+    activeCancelFn = () => finishErr('Login cancelado.');
+
+    const handleFragment = async (frag: string) => {
+      if (settled || !frag) return;
+      try {
+        const session = await processOAuthFragment(frag);
+        if (session) finishOk(session);
+        else finishErr('O Google não retornou o token de acesso.');
+      } catch (err) {
+        finishErr(err instanceof Error ? err.message : 'Erro ao concluir login do Google.');
+      }
+    };
+
+    setNativeOAuthListener((frag) => {
+      void handleFragment(frag);
+    });
+
+    // Quando o usuário volta do Chrome para o Smart Agenda: verifica se há token pendente; se voltou sem logar, libera a tela em 2.5s!
+    const onVisibilityReturn = () => {
+      if (document.visibilityState !== 'visible' || settled) return;
+      void consumePendingNativeOAuth().then((frag) => {
+        if (frag) {
+          void handleFragment(frag);
+        } else {
+          if (resumeTimer) window.clearTimeout(resumeTimer);
+          resumeTimer = window.setTimeout(() => {
+            if (!settled) {
+              finishErr('Login não concluído. Toque em Entrar novamente quando quiser conectar.');
+            }
+          }, 2800);
+        }
+      });
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityReturn);
+    hardTimeout = window.setTimeout(() => {
+      finishErr('Tempo limite do login expirado. Tente novamente.');
+    }, 120000);
+
+    void openExternalBrowserUrl(authUrl).then((opened) => {
+      if (!opened) finishErr('Não foi possível abrir o navegador para o login do Google.');
+    });
+  });
+}
+
+/** Fluxo Web (PC localhost:5173) com proteção contra travamento caso o pop-up seja fechado */
+async function signInWebGis(clientId: string, silent: boolean): Promise<GoogleDriveSession> {
   const g = (window as GisWindow).google;
   if (!g?.accounts?.oauth2?.initTokenClient) {
-    throw new Error('Serviço de login do Google indisponível offline. Verifique sua conexão com a internet.');
+    throw new Error('Serviço de login do Google indisponível offline. Verifique sua conexão.');
   }
 
-  return new Promise((resolve, reject) => {
+  return new Promise<GoogleDriveSession>((resolve, reject) => {
+    let settled = false;
+    let hardTimeout: number | null = null;
+
+    const cleanup = () => {
+      if (hardTimeout) window.clearTimeout(hardTimeout);
+      activeCancelFn = null;
+    };
+
+    const finishOk = (session: GoogleDriveSession) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(session);
+    };
+
+    const finishErr = (msg: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(msg));
+    };
+
+    activeCancelFn = () => finishErr('Login cancelado.');
+    hardTimeout = window.setTimeout(() => {
+      finishErr('Tempo limite do login expirado.');
+    }, 90000);
+
     const client = g.accounts!.oauth2!.initTokenClient({
-      client_id: trimmedId,
+      client_id: clientId,
       scope: DRIVE_SCOPE,
       prompt: silent ? '' : 'select_account',
       callback: async (resp) => {
         if (resp.error || !resp.access_token) {
-          reject(new Error(resp.error || 'Login com Google cancelado.'));
+          finishErr(resp.error || 'Login com Google cancelado.');
           return;
         }
         const email = await fetchGoogleUserEmail(resp.access_token);
@@ -117,14 +274,30 @@ export async function signInGoogleDrive(clientId: string, silent = false): Promi
           expiresAt: Date.now() + Number(resp.expires_in || 3500) * 1000,
         };
         saveDriveSession(session);
-        resolve(session);
+        finishOk(session);
       },
       error_callback: (err) => {
-        reject(new Error(err?.message || 'Não foi possível concluir o login Google.'));
+        finishErr(
+          err?.type === 'popup_closed'
+            ? 'Janela de login fechada antes de concluir.'
+            : err?.message || 'Não foi possível concluir o login Google.'
+        );
       },
     });
     client.requestAccessToken({ prompt: silent ? '' : 'select_account' });
   });
+}
+
+export async function signInGoogleDrive(clientId: string, silent = false): Promise<GoogleDriveSession> {
+  const trimmedId = clientId.trim();
+  if (!trimmedId) {
+    throw new Error('Client ID do Google Cloud não encontrado.');
+  }
+
+  if (isNativeAndroidApp()) {
+    return signInNativeAndroidOAuth(trimmedId);
+  }
+  return signInWebGis(trimmedId, silent);
 }
 
 export async function ensureDriveSession(clientId: string): Promise<GoogleDriveSession> {
@@ -197,7 +370,6 @@ export async function listDriveBackups(accessToken: string): Promise<DriveBackup
     sequence: parseBackupSequence(f.name),
   }));
 
-  // Ordena sempre pelo número sequencial mais alto primeiro, depois data/hora mais recente
   list.sort((a, b) => {
     if (b.sequence !== a.sequence) return b.sequence - a.sequence;
     return (b.modifiedTime || '').localeCompare(a.modifiedTime || '');
